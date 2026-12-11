@@ -1,78 +1,128 @@
-const STOP_WORDS = new Set(['the', 'is', 'at', 'which', 'on', 'a', 'an', 'and', 'or', 'in', 'to', 'for', 'of', 'with']);
+const STOP_WORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+  "has", "in", "is", "it", "of", "on", "or", "that", "the", "to", "with",
+]);
 
 function tokenize(text) {
   return String(text)
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length > 1 && !STOP_WORDS.has(w));
+    .filter((t) => t.length > 1 && !STOP_WORDS.has(t));
 }
 
 class NanoSearch {
-  constructor() {
-    this.docs = new Map(); // docId -> { id, title, body, length }
-    this.index = new Map(); // term -> Map(docId -> termFreq)
+  constructor({ k1 = 1.5, b = 0.75 } = {}) {
+    this.k1 = k1;
+    this.b = b;
+    this.docs = new Map(); // id -> { id, title, body, length }
+    this.index = new Map(); // term -> Map(docId -> termFrequency)
+    this.totalDocLength = 0;
   }
 
-  addDocument(id, title, body) {
+  addDocument({ id, title = "", body = "" }) {
+    if (this.docs.has(id)) this.removeDocument(id);
+
     const tokens = tokenize(`${title} ${title} ${body}`); // Boost title weight 2x
-    this.docs.set(id, { id, title, body, length: tokens.length });
-
-    const counts = new Map();
+    const freqs = new Map();
     for (const tok of tokens) {
-      counts.set(tok, (counts.get(tok) || 0) + 1);
+      freqs.set(tok, (freqs.get(tok) || 0) + 1);
     }
 
-    for (const [term, freq] of counts.entries()) {
+    for (const [term, count] of freqs.entries()) {
       if (!this.index.has(term)) this.index.set(term, new Map());
-      this.index.get(term).set(id, freq);
+      this.index.get(term).set(id, count);
     }
+
+    this.docs.set(id, { id, title, body, length: tokens.length });
+    this.totalDocLength += tokens.length;
+    return this;
+  }
+
+  removeDocument(id) {
+    const doc = this.docs.get(id);
+    if (!doc) return false;
+    this.totalDocLength -= doc.length;
+    this.docs.delete(id);
+
+    for (const [term, postings] of this.index.entries()) {
+      postings.delete(id);
+      if (postings.size === 0) this.index.delete(term);
+    }
+    return true;
   }
 
   search(query, limit = 5) {
-    const qTerms = tokenize(query);
-    const totalDocs = this.docs.size;
-    if (qTerms.length === 0 || totalDocs === 0) return [];
+    const qTerms = Array.from(new Set(tokenize(query)));
+    const N = this.docs.size;
+    if (N === 0 || qTerms.length === 0) return [];
 
+    const avgdl = this.totalDocLength / N;
     const scores = new Map();
 
     for (const term of qTerms) {
       const postings = this.index.get(term);
       if (!postings) continue;
 
-      // Smooth Inverse Document Frequency (IDF)
-      const idf = Math.log(1 + totalDocs / (1 + postings.size));
+      const df = postings.size;
+      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
 
-      for (const [docId, freq] of postings.entries()) {
+      for (const [docId, tf] of postings.entries()) {
         const doc = this.docs.get(docId);
-        const tf = freq / Math.max(1, doc.length);
-        scores.set(docId, (scores.get(docId) || 0) + tf * idf);
+        const denom = tf + this.k1 * (1 - this.b + this.b * (doc.length / avgdl));
+        const bm25 = idf * ((tf * (this.k1 + 1)) / denom);
+        scores.set(docId, (scores.get(docId) || 0) + bm25);
       }
     }
 
     return Array.from(scores.entries())
-      .map(([docId, score]) => ({
-        id: docId,
-        title: this.docs.get(docId).title,
-        score: Number(score.toFixed(4)),
-      }))
+      .map(([docId, score]) => {
+        const doc = this.docs.get(docId);
+        return {
+          id: doc.id,
+          title: doc.title,
+          score: Number(score.toFixed(4)),
+          snippet: this._highlight(doc.body, qTerms),
+        };
+      })
       .sort((a, b) => b.score - a.score)
       .slice(0, limit);
+  }
+
+  _highlight(text, terms) {
+    let out = text;
+    for (const term of terms) {
+      const re = new RegExp(`\\b(${term})\\b`, "gi");
+      out = out.replace(re, "[$1]");
+    }
+    return out;
   }
 }
 
 if (require.main === module) {
   const engine = new NanoSearch();
-  engine.addDocument('doc-1', 'Raft Distributed Consensus', 'Leader election and quorum log replication across cluster nodes.');
-  engine.addDocument('doc-2', 'Layer-7 Reverse Proxy', 'Load balancing, edge caching, and circuit breaker failover.');
-  engine.addDocument('doc-3', 'Write-Ahead Log Storage', 'Crash-safe key-value engine with secondary field indexing and compaction.');
-  engine.addDocument('doc-4', 'Whitehat Security Suite', 'Port scanner, secret entropy detection, and AES-256-GCM encryption.');
+  engine
+    .addDocument({
+      id: "doc-1",
+      title: "Write-Ahead Log Crash Recovery",
+      body: "Databases guarantee durability using CRC32 checksums and sequential log replay.",
+    })
+    .addDocument({
+      id: "doc-2",
+      title: "Raft Distributed Consensus",
+      body: "Leader election and majority quorum replication keep distributed clusters consistent.",
+    })
+    .addDocument({
+      id: "doc-3",
+      title: "LSM-Tree Compaction & Bloom Filters",
+      body: "Sorted SSTables and probabilistic Bloom filters accelerate disk lookups and compaction.",
+    });
 
-  console.log('Query: "quorum leader replication"\n');
-  console.table(engine.search('quorum leader replication'));
+  console.log("Search 'quorum consensus':");
+  console.table(engine.search("quorum consensus"));
 
-  console.log('\nQuery: "circuit breaker load balancing"\n');
-  console.table(engine.search('circuit breaker load balancing'));
+  console.log("Search 'CRC32 log durability':");
+  console.table(engine.search("CRC32 log durability"));
 }
 
 module.exports = { NanoSearch, tokenize };

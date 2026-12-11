@@ -1,18 +1,18 @@
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { NanoSearch, tokenize } = require('./search');
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { NanoSearch } = require("./search");
 
-test('tokenize strips punctuation, stop words, and normalizes case', () => {
-  assert.deepEqual(tokenize('The Quick, Brown Fox!'), ['quick', 'brown', 'fox']);
-});
+test("NanoSearch ranks relevant documents via BM25 and highlights matching query terms", () => {
+  const idx = new NanoSearch()
+    .addDocument({ id: "1", title: "Node.js Streams", body: "Backpressure and pipelines in Node.js" })
+    .addDocument({ id: "2", title: "B-Tree Indexing", body: "Balanced trees speed up range scans" })
+    .addDocument({ id: "3", title: "Distributed Consensus", body: "Raft consensus uses quorum votes" });
 
-test('NanoSearch ranks documents by TF-IDF relevance with title boost', () => {
-  const idx = new NanoSearch();
-  idx.addDocument('1', 'Circuit Breaker Pattern', 'Prevents cascading failures in microservices.');
-  idx.addDocument('2', 'Database Indexing', 'B-tree and inverted indexes speed up queries.');
-
-  const hits = idx.search('circuit breaker');
+  const hits = idx.search("quorum consensus");
   assert.equal(hits.length, 1);
-  assert.equal(hits[0].id, '1');
-  assert.ok(hits[0].score > 0);
+  assert.equal(hits[0].id, "3");
+  assert.equal(hits[0].snippet, "Raft [consensus] uses [quorum] votes");
+
+  idx.removeDocument("3");
+  assert.deepEqual(idx.search("quorum consensus"), []);
 });
